@@ -1,0 +1,92 @@
+% Diagram arsitektur AS-BUILT (yang benar-benar berjalan di AWS Academy Learner Lab, Desember 2026):
+% Docker Hub -> Amazon EC2 (Docker) -> Amazon RDS for MySQL.
+% Ikon: AWS Architecture Icons resmi (paket 07/2026), di docs/icons/.
+% Render PNG:
+%   cd docs && pdflatex architecture.tex && pdftoppm -r 220 -png -singlefile architecture.pdf architecture
+\documentclass[tikz,border=8pt]{standalone}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.92]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{graphicx}
+
+\definecolor{ink}{HTML}{232F3E}
+\definecolor{region}{HTML}{00A4A6}
+\definecolor{vpc}{HTML}{8C4FFF}
+\definecolor{sg}{HTML}{DD344C}
+\definecolor{muted}{HTML}{545B64}
+\definecolor{docker}{HTML}{1D63ED}
+
+\newcommand{\ico}[2][13mm]{\includegraphics[width=#1]{icons/#2}}
+
+\tikzset{
+  icon/.style={inner sep=0pt},
+  nm/.style={font=\scriptsize\bfseries,text=ink,align=center,inner sep=1pt},
+  det/.style={font=\tiny,text=muted,align=center,inner sep=1pt},
+  flow/.style={-{Stealth[length=2.4mm,width=2mm]},line width=0.9pt,ink},
+  aux/.style={-{Stealth[length=2mm,width=1.8mm]},line width=0.7pt,dashed,muted},
+  lbl/.style={font=\scriptsize,text=ink,fill=white,inner sep=1.2pt},
+  stp/.style={circle,fill=ink,text=white,font=\tiny\bfseries,inner sep=0pt,minimum size=3.6mm},
+  sgl/.style={font=\tiny\bfseries,text=sg,anchor=north west,inner sep=1.5pt},
+  grouphead/.style={anchor=north west,inner sep=0pt}
+}
+
+% \awsgroup{x1}{y1}{x2}{y2}{gaya garis}{ikon}{label}{warna label}
+\newcommand{\awsgroup}[8]{%
+  \draw[#5] (#1,#2) rectangle (#3,#4);
+  \node[grouphead] at (#1,#4) {\includegraphics[width=5mm]{icons/#6}};
+  \node[anchor=north west,font=\scriptsize\bfseries,text=#8,inner sep=0pt] at ([xshift=6.5mm,yshift=-1.4mm]#1,#4) {#7};
+}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= GRUP =================
+  \awsgroup{2.7}{-2.2}{17.3}{5.0}{ink,line width=0.8pt}{group-aws-cloud.png}{AWS Cloud (AWS Academy Learner Lab)}{ink}
+  \awsgroup{3.1}{-1.8}{16.9}{4.3}{region,line width=0.8pt,dashed}{group-region.png}{Region: us-east-1}{region}
+  \awsgroup{3.5}{-1.4}{16.5}{3.6}{vpc,line width=0.8pt}{group-vpc.png}{Default VPC (172.31.0.0/16)}{vpc}
+
+  % Security group (gaya AWS: garis merah)
+  \draw[sg,line width=0.7pt] (5.6,-0.9) rectangle (10.2,2.9);
+  \node[sgl,anchor=south west] at (5.6,-0.9) {app-sg: TCP 3000 dari 0.0.0.0/0};
+  \draw[sg,line width=0.7pt] (12.2,-0.9) rectangle (16.0,2.9);
+  \node[sgl,anchor=south west] at (12.2,-0.9) {db-sg: TCP 3306 hanya dari app-sg};
+
+  % ================= DI LUAR AWS =================
+  \node[icon] (dev) at (0.8,7.2) {\ico[11mm]{user.png}};
+  \node[nm,below=1mm of dev] {Developer};
+  \node[icon] (client) at (0.8,1.25) {\ico[11mm]{users.png}};
+  \node[nm,below=1mm of client] (clientl) {Mahasiswa \&\\teknisi (browser)};
+
+  \node[draw=docker,line width=0.9pt,rounded corners=2pt,fill=docker!8,minimum width=34mm,minimum height=11mm,
+        align=center,font=\scriptsize\bfseries,text=docker] (hub) at (7.9,7.2)
+        {Docker Hub (registry publik)\\[-1pt]{\tiny\mdseries\color{ink} muhammadsyauqifittuqo/ticket-api}};
+
+  % ================= DI DALAM VPC =================
+  \node[icon] (ec2) at (7.9,1.25) {\ico{ec2.png}};
+  \node[nm,below=1mm of ec2] (ec2l) {Amazon EC2 \texttt{t3.micro}};
+  \node[det,below=0.5mm of ec2l] {Amazon Linux 2023 + Docker\\container \texttt{ticket-api} (Node.js 20)\\\texttt{-{}-restart unless-stopped}};
+
+  \node[icon] (rds) at (14.1,1.25) {\ico{rds.png}};
+  \node[nm,below=1mm of rds] (rdsl) {Amazon RDS for MySQL};
+  \node[det,below=0.5mm of rdsl] {MySQL 8.4, \texttt{db.t3.micro}\\Public access: No\\database \texttt{tickets}};
+
+  % ================= ALUR =================
+  \draw[flow] (dev.east) -- node[lbl,pos=0.5] {docker push} (hub.west);
+  \draw[flow] (hub.south) -- node[lbl,pos=0.22] {docker pull (User data, boot pertama)} (ec2.north);
+  \draw[flow] (client.east) -- node[lbl,pos=0.45] {HTTP :3000} (ec2.west);
+  \draw[flow] (ec2.east) -- node[lbl,pos=0.5] {MySQL :3306} (rds.west);
+
+  % Nomor langkah
+  \node[stp] at ($(dev.east)!0.5!(hub.west)+(0,0.36)$) {1};
+  \node[stp] at ($(hub.south)!0.08!(ec2.north)+(0.35,0)$) {2};
+  \node[stp] at ($(client.east)!0.45!(ec2.west)+(0,0.36)$) {3};
+  \node[stp] at ($(ec2.east)!0.5!(rds.west)+(0,0.36)$) {4};
+
+  % Catatan
+  \node[font=\tiny,text=muted,anchor=north west,align=left] at (2.7,-2.4)
+    {Log aplikasi: \texttt{docker logs} disalin ke EC2 system log (Actions $\rightarrow$ Monitor and troubleshoot $\rightarrow$ Get system log).\\
+     Diblokir oleh kebijakan IAM lab, sehingga tidak dipakai: Amazon ECR, Amazon ECS/Fargate, AWS Secrets Manager, pembuatan IAM role.};
+
+\end{tikzpicture}
+\end{document}
