@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "Run API tests on save",
+  "description": "Runs the ticket-api test suite whenever application code or tests change.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["app/src/**/*.js", "app/test/**/*.js"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Run `npm test` in the app/ directory. If any test fails, show the failing test name and assertion, and propose a fix that keeps the behavior described in .kiro/steering/product.md."
+  }
+}
