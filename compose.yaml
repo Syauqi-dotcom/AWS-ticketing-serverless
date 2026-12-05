@@ -1,0 +1,28 @@
+# Local demo without AWS:  docker compose up --build
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: devpassword
+      MYSQL_DATABASE: tickets
+    ports:
+      - "3307:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-pdevpassword"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build: ./app
+    restart: unless-stopped   # sama dengan docker run --restart unless-stopped di EC2
+    environment:
+      DB_HOST: db
+      DB_USER: root
+      DB_PASSWORD: devpassword
+      DB_NAME: tickets
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
