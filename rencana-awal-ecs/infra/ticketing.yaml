@@ -1,0 +1,224 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Ticketing API (Track B: Containers). ECS Fargate task running ticket-api,
+  RDS MySQL (private), security groups and CloudWatch Logs. Built for the
+  AWS Academy lab: no IAM resources are created; the existing LabRole is passed in.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Default VPC of the lab account.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two public subnets in different AZs (RDS subnet group needs two AZs).
+  TaskRoleArn:
+    Type: String
+    Description: ARN of the lab-provided role (LabRole), used as task execution role and task role.
+    AllowedPattern: "arn:aws:iam::[0-9]{12}:role/.+"
+  ImageUri:
+    Type: String
+    Description: Full ECR image URI including tag, e.g. 123456789012.dkr.ecr.us-east-1.amazonaws.com/ticket-api:abc123
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 2
+    Description: Number of running tasks. 0 pauses the app without deleting anything.
+  AllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: Who may call the API on port 3000. Narrow this to your own IP (x.x.x.x/32) if you can.
+  DBEngineVersion:
+    Type: String
+    Default: "8.4"
+    Description: MySQL major or full version. Check with `aws rds describe-db-engine-versions --engine mysql`.
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+  DBName:
+    Type: String
+    Default: tickets
+  DBUsername:
+    Type: String
+    Default: admin
+  DBPasswordMode:
+    Type: String
+    Default: ManagedSecret
+    AllowedValues: [ManagedSecret, Plain]
+    Description: >
+      ManagedSecret = RDS generates the password and stores it in Secrets Manager; ECS injects it.
+      Plain = fallback if Secrets Manager is blocked in your lab; the password is passed as a
+      parameter and ends up as a plain environment variable in the task definition.
+  DBPassword:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Only used when DBPasswordMode=Plain. 8-41 characters, no / " @ or spaces.
+
+Conditions:
+  UseManagedSecret: !Equals [!Ref DBPasswordMode, ManagedSecret]
+  UsePlainPassword: !Equals [!Ref DBPasswordMode, Plain]
+
+Resources:
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ticket-api - HTTP 3000 from allowed CIDR
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          CidrIp: !Ref AllowedCidr
+      Tags: [{ Key: Name, Value: app-sg }]
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: tickets DB - MySQL 3306 only from app-sg
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+      Tags: [{ Key: Name, Value: db-sg }]
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnets for the tickets database
+      SubnetIds: !Ref SubnetIds
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    Metadata:
+      cfn-lint:
+        config:
+          # Only hit in the documented Plain fallback; default mode uses an RDS-managed secret.
+          ignore_checks: [W1011]
+    # Lab budget: no final snapshot when the stack is deleted.
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: mysql
+      EngineVersion: !Ref DBEngineVersion
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp2
+      DBName: !Ref DBName
+      MasterUsername: !Ref DBUsername
+      ManageMasterUserPassword: !If [UseManagedSecret, true, !Ref AWS::NoValue]
+      MasterUserPassword: !If [UsePlainPassword, !Ref DBPassword, !Ref AWS::NoValue]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 0
+      DeleteAutomatedBackups: true
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSecurityGroup]
+      Tags: [{ Key: Name, Value: ticketing-db }]
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    Properties:
+      LogGroupName: !Sub /ecs/${AWS::StackName}/ticket-api
+      RetentionInDays: 7
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub ${AWS::StackName}-cluster
+      ClusterSettings:
+        - Name: containerInsights
+          Value: disabled
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: ticket-api
+      Cpu: "256"
+      Memory: "512"
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: ticket-api
+          Image: !Ref ImageUri
+          Essential: true
+          StopTimeout: 30
+          PortMappings:
+            - ContainerPort: 3000
+              Protocol: tcp
+          Environment:
+            - { Name: PORT, Value: "3000" }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_PORT, Value: !GetAtt Database.Endpoint.Port }
+            - { Name: DB_USER, Value: !Ref DBUsername }
+            - { Name: DB_NAME, Value: !Ref DBName }
+            - !If
+              - UsePlainPassword
+              - { Name: DB_PASSWORD, Value: !Ref DBPassword }
+              - !Ref AWS::NoValue
+          Secrets: !If
+            - UseManagedSecret
+            # RDS-managed secret is JSON {"username","password"}; pick the password key.
+            - - Name: DB_PASSWORD
+                ValueFrom: !Join ["", [!GetAtt Database.MasterUserSecret.SecretArn, ":password::"]]
+            - !Ref AWS::NoValue
+          HealthCheck:
+            Command: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health || exit 1"]
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 60
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ticket-api
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: ticket-api
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      # A service (not a one-off task) restarts the container if it crashes or fails its health check.
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref AppSecurityGroup]
+      PropagateTags: SERVICE
+      Tags: [{ Key: Name, Value: ticket-api }]
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  LogGroupName:
+    Value: !Ref LogGroup
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  AppSecurityGroupId:
+    Value: !Ref AppSecurityGroup
+  DbSecurityGroupId:
+    Value: !Ref DbSecurityGroup
+  DbSecretArn:
+    Condition: UseManagedSecret
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
